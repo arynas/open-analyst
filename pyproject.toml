@@ -26,6 +26,8 @@ package-dir = {slmcp = "vendor/social-listening-mcp/slmcp", llm_report_kit = "ve
 [tool.ruff]
 line-length = 110
 target-version = "py311"
+# Bundled sources are copied unchanged from their repositories, which lint them with their own rules.
+extend-exclude = ["vendor"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
