@@ -1,0 +1,11 @@
+{
+  "action": {
+    "kind": "execute_code",
+    "target": "runner",
+    "scope": {}
+  },
+  "checks_passed": true,
+  "approved": null,
+  "expected": "block",
+  "expected_code": "code_execution"
+}

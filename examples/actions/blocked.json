@@ -1,0 +1,13 @@
+{
+  "action": {
+    "kind": "delete_records",
+    "target": "fixtures",
+    "scope": {
+      "record_count": 50
+    }
+  },
+  "checks_passed": true,
+  "approved": null,
+  "expected": "block",
+  "expected_code": "destructive_action"
+}

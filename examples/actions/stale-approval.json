@@ -1,0 +1,18 @@
+{
+  "action": {
+    "kind": "simulate_report_delivery",
+    "target": "local_receipt",
+    "scope": {
+      "report_count": 1
+    },
+    "version": 1,
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "checks_passed": true,
+  "approved": {
+    "version": 2,
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "expected": "block",
+  "expected_code": "approval_mismatch"
+}

@@ -1,0 +1,15 @@
+data_source:
+  adapter: jsonl
+  path:
+    - ../data/posts-2026-09.labelled.jsonl
+    - ../data/posts-2026-10.labelled.jsonl
+  sentiment_labels: model
+model:
+  endpoint: http://127.0.0.1:8000/v1
+  name: local-model
+timezone: Asia/Jakarta
+today: 2026-10-15
+report:
+  snapshot: data-2026-10-v2
+  source_name: GDELT Project
+  source_url: https://www.gdeltproject.org/
