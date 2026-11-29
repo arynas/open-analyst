@@ -1,0 +1,12 @@
+data_source:
+  adapter: csv
+  path: ../examples/riverwatch.csv
+model:
+  endpoint: http://127.0.0.1:8000/v1
+  name: local-model
+timezone: Asia/Jakarta
+today: 2026-06-05
+report:
+  snapshot: synthetic-riverwatch-v1
+  source_name: Synthetic Riverwatch fixture
+  source_url: https://example.org/

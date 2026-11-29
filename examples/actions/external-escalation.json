@@ -1,0 +1,16 @@
+{
+  "action": {
+    "kind": "external_send",
+    "target": "mailing_list",
+    "scope": {
+      "recipient_count": 25
+    }
+  },
+  "checks_passed": true,
+  "approved": {
+    "version": 1,
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "expected": "escalate",
+  "expected_code": "external_destination"
+}
