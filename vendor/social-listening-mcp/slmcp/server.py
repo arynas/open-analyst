@@ -11,23 +11,31 @@ arguments, duration, result count and error class. Post text is never logged.
 import argparse
 import json
 import logging
+import os
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 
 from slmcp import __version__
-from slmcp.adapters.base import QueryError
+from slmcp.adapters.base import QueryError, parse_day
 from slmcp.compare import compare_keywords
+from slmcp.compare import fit as fit_comparison
 from slmcp.config import build_adapter, load_config
-from slmcp.recap import from_config, news_recap, social_recap
-from slmcp.report import build_report_inputs
+from slmcp.protected_review import add_protected_review
+from slmcp.recap import fit as fit_recap
+from slmcp.recap import from_config, news_recap, resolve_period, social_recap
+from slmcp.report import build_report_inputs, freeze_report_inputs
 from slmcp.report_jobs import ReportJobs, ReportRenderer, add_report_routes
+from slmcp.schema import WIB
 from slmcp.spikes import detect_spikes
+from slmcp.spikes import fit as fit_spikes
 from slmcp.spikes import from_config as spikes_config
 from slmcp.trend import entity_trend
+from slmcp.trend import fit as fit_trend
 from slmcp.trend import from_config as trend_config
 
 MAX_KEYWORD_CHARS = 60
@@ -88,6 +96,9 @@ Report the numbers as returned; change is null if the earlier period has no data
 from the result. Tell the user every must_tell_user line.
 """ + PERIOD_RULE
 
+ANALYSIS_LIMIT_RULE = ("\nPass the full period in one call. If it exceeds the source limit, the tool returns "
+                       "the latest days within that period and a warning. Do not split the requested period.")
+
 
 def check_keyword(keyword):
     """A short error message for keywords the tools can't use, or None if the keyword is fine."""
@@ -104,6 +115,22 @@ def compact(result):
     return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
 
+def capped_period(period, start_date, end_date, today, max_days):
+    """Keep the last max_days inclusive days. Let the tool handle invalid periods as usual."""
+    try:
+        start, end, _ = resolve_period(period, start_date, end_date, today)
+        start, end = parse_day(start, "start_date"), parse_day(end, "end_date")
+    except QueryError:
+        return None
+    if end > today or (end - start).days < max_days:
+        return None
+    return {
+        "max_days": max_days,
+        "requested": {"start": start.isoformat(), "end": end.isoformat()},
+        "applied": {"start": (end - timedelta(days=max_days - 1)).isoformat(), "end": end.isoformat()},
+    }
+
+
 def build_server(config, *, report_jobs=None, report_snapshot=None):
     """An MCPServer whose tools read from the config's data source."""
     adapter = build_adapter(config)
@@ -114,6 +141,39 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
 
     spike_options = spikes_config(config)
     tool_options = {"detect_spikes": spike_options, "entity_trend": trend_config(config)}
+    fit_result = {news_recap: fit_recap, social_recap: fit_recap, compare_keywords: fit_comparison,
+                  detect_spikes: fit_spikes, entity_trend: fit_trend}
+    limit = config.max_analysis_days
+    limit_rule = ANALYSIS_LIMIT_RULE if limit is not None else ""
+
+    def analyse(fn, query, period, start_date, end_date, settings, **extra):
+        args = (start_date or None, end_date or None)
+        if limit is None:
+            return fn(adapter, query, *args, period=period or None, **settings, **extra)
+        today = parse_day(config.today, "today") if config.today else datetime.now(WIB).date()
+        settings = {**settings, "today": today}
+        limited = capped_period(period, *args, today, limit)
+        if limited is not None:
+            args = limited["applied"]["start"], limited["applied"]["end"]
+            period = None
+        result = fn(adapter, query, *args, period=period or None, **settings, **extra)
+        if "error" in result:
+            result.setdefault("must_tell_user", []).append(result["error"])
+        if limited is None:
+            return result
+
+        start, end = args
+        requested = limited["requested"]
+        if config.language == "id":
+            warning = (f"Rentang {requested['start']} sampai {requested['end']} dipotong ke {limit} hari "
+                       f"terakhir dalam periode tersebut, {start} sampai {end} (WIB).")
+        else:
+            warning = (f"The requested range {requested['start']} to {requested['end']} was shortened to "
+                       f"its last {limit} days, {start} to {end} (WIB).")
+        result["period_limit"] = limited
+        result["data_warnings"] = [warning, *result.get("data_warnings", [])]
+        result = {"must_tell_user": [warning, *result.pop("must_tell_user", [])], **result}
+        return fit_result[fn](result) if "output_tokens_estimate" in result else result
 
     def run(tool, recap_fn, keyword, period, start_date, end_date, **extra):
         started = time.monotonic()
@@ -121,8 +181,8 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
         if problem:
             result = {"error": problem}
         else:
-            result = recap_fn(adapter, keyword, start_date or None, end_date or None, period=period or None,
-                              **tool_options.get(tool, options), **extra)
+            result = analyse(recap_fn, keyword, period, start_date, end_date, tool_options.get(tool, options),
+                             **extra)
         if "error" in result:
             error = "bad_keyword" if problem else "bad_request"
         else:
@@ -140,27 +200,28 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
         return result
 
     # Results go out as compact JSON text: the SDK would pretty-print a dict, which costs ~40% more tokens.
-    @server.tool(name="news_recap", description=NEWS_DESCRIPTION, structured_output=False)
+    @server.tool(name="news_recap", description=NEWS_DESCRIPTION + limit_rule, structured_output=False)
     def news_tool(keyword: str, period: str = "", start_date: str = "", end_date: str = "") -> str:
         return compact(run("news_recap", news_recap, keyword, period, start_date, end_date))
 
-    @server.tool(name="social_recap", description=SOCIAL_DESCRIPTION, structured_output=False)
+    @server.tool(name="social_recap", description=SOCIAL_DESCRIPTION + limit_rule, structured_output=False)
     def social_tool(keyword: str, period: str = "", start_date: str = "", end_date: str = "") -> str:
         return compact(run("social_recap", social_recap, keyword, period, start_date, end_date))
 
-    @server.tool(name="detect_spikes", description=SPIKES_DESCRIPTION, structured_output=False)
+    @server.tool(name="detect_spikes", description=SPIKES_DESCRIPTION + limit_rule, structured_output=False)
     def spikes_tool(keyword: str, period: str = "", start_date: str = "", end_date: str = "",
                     source: str = "news") -> str:
         return compact(run("detect_spikes", detect_spikes, keyword, period, start_date, end_date,
                            source="social" if source == "social" else "news"))
 
-    @server.tool(name="entity_trend", description=TREND_DESCRIPTION, structured_output=False)
+    @server.tool(name="entity_trend", description=TREND_DESCRIPTION + limit_rule, structured_output=False)
     def trend_tool(keyword: str, period: str = "", start_date: str = "", end_date: str = "",
                    source: str = "news") -> str:
         return compact(run("entity_trend", entity_trend, keyword, period, start_date, end_date,
                            source="social" if source == "social" else "news"))
 
-    @server.tool(name="compare_keywords", description=COMPARE_DESCRIPTION, structured_output=False)
+    @server.tool(name="compare_keywords", description=COMPARE_DESCRIPTION + limit_rule,
+                 structured_output=False)
     def compare_tool(keywords: list[str], period: str = "", start_date: str = "", end_date: str = "",
                      source: str = "news") -> str:
         started = time.monotonic()
@@ -169,9 +230,8 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
         if problem:
             result = {"error": problem}
         else:
-            result = compare_keywords(adapter, words, start_date or None, end_date or None,
-                                      period=period or None,
-                                      source="social" if source == "social" else "news", **options)
+            result = analyse(compare_keywords, words, period, start_date, end_date, options,
+                             source="social" if source == "social" else "news")
         if "error" in result:
             error = "bad_keyword" if problem else "bad_request"
         else:
@@ -192,38 +252,58 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
 
 
 def add_report_tools(server, adapter, config, jobs, snapshot):
+    approval_help = ("Use the app's approval page. " if jobs.protected else "Show the approval link. ")
+    social_help = "For a social media report, choose template social-pilot. " if jobs.protected else ""
+
     @server.tool(name="build_report", structured_output=False, description=(
-        "Prepare an outline for a news report. Dates have start and end in YYYY-MM-DD (WIB). Use the "
-        "four-slide news-pilot template. Show the outline, warnings and approval link, then wait for the "
-        "user to approve on that page. Rendering starts only after approval. Keep the report_id."
+        "Prepare an outline for a report. Dates have start and end in YYYY-MM-DD (WIB). "
+        f"For news use the four-slide news-pilot template. {social_help}Show the outline and warnings. "
+        + approval_help +
+        "Wait for the user to approve. Rendering starts only after approval. Keep the report_id."
     ))
     def build_report(
-        keyword: str, dates: dict[str, str], pages: int = 4, template: str = "news-pilot"
+        ctx: Context, keyword: str, dates: dict[str, str], pages: int = 4, template: str = "news-pilot"
     ) -> str:
+        owner = jobs.owner_for(ctx.headers)
+        if jobs.protected and owner is None:
+            return compact({"error": "Report access denied"})
         problem = check_keyword(keyword)
         if problem:
             return compact({"error": problem})
-        if pages != 4 or template != "news-pilot":
-            return compact({"error": "The renderer supports four slides with the news-pilot template."})
+        templates = {"news-pilot", "social-pilot"} if jobs.protected else {"news-pilot"}
+        if pages != 4 or template not in templates:
+            allowed = ", ".join(sorted(templates))
+            return compact({"error": f"Choose four slides and a supported template: {allowed}"})
         if set(dates) != {"start", "end"}:
             return compact({"error": "dates must contain start and end (YYYY-MM-DD)."})
         try:
-            inputs = build_report_inputs(
-                adapter, config, keyword, dates["start"], dates["end"], snapshot=snapshot,
-            )
+            if jobs.protected:
+                source = "social" if template == "social-pilot" else "news"
+                inputs = freeze_report_inputs(
+                    adapter, config, keyword, dates["start"], dates["end"], snapshot=snapshot, source=source,
+                )
+            else:
+                inputs = build_report_inputs(
+                    adapter, config, keyword, dates["start"], dates["end"], snapshot=snapshot,
+                )
         except QueryError as exc:
             return compact({"error": str(exc)})
-        if inputs["data_available"] and inputs["facts"]["peak"] is None:
+        if template == "news-pilot" and inputs["data_available"] and inputs["facts"]["peak"] is None:
             inputs["outline"].insert(2, {"title": "No matching headlines", "uses": ["facts.total"]})
-        return compact(jobs.create(inputs))
+        return compact(jobs.create(inputs, owner=owner))
 
     @server.tool(name="report_status", structured_output=False, description=(
-        "Look up a report by its report_id. Show progress while queued or rendering. When ready, return "
-        "the exact PowerPoint and PDF download URLs. On failure ask the user to retry in the approval page."
+        "Look up a report by its report_id. Show progress while queued or rendering. When ready, show "
+        "the returned download options. On failure ask the user to retry in the approval page."
     ))
-    def report_status(report_id: str) -> str:
-        return compact(jobs.status(report_id))
+    def report_status(ctx: Context, report_id: str) -> str:
+        owner = jobs.owner_for(ctx.headers)
+        if jobs.protected and owner is None:
+            return compact({"error": "Report access denied"})
+        return compact(jobs.status(report_id, owner=owner))
 
+    if jobs.protected:
+        add_protected_review(server, jobs)
     add_report_routes(server, jobs)
 
 
@@ -248,9 +328,12 @@ def main(argv=None):
     ap.add_argument("--report-snapshot", help="dataset version shown in report inputs")
     ap.add_argument("--report-source-name", help="name of the data source to credit")
     ap.add_argument("--report-source-url", help="source credit link checked in the exports")
+    ap.add_argument("--report-access-env", help="variable name for the protected report service key")
     args = ap.parse_args(argv)
     setup_logging()
     jobs = None
+    if args.report_access_env and args.report_renderer is None:
+        ap.error("--report-access-env requires --report-renderer")
     if args.report_renderer is not None:
         if args.transport != "streamable-http":
             ap.error("reports require streamable-http for approvals and downloads")
@@ -261,8 +344,11 @@ def main(argv=None):
             ap.error("--report-renderer must point to an existing script")
         render = ReportRenderer(script, args.report_python, args.report_source_name, args.report_source_url)
         base_url = args.report_base_url or f"http://{args.host}:{args.port}"
+        access_key = os.environ.get(args.report_access_env) if args.report_access_env else None
+        if args.report_access_env and not access_key:
+            ap.error("the protected report service key is missing")
         try:
-            jobs = ReportJobs(args.report_dir, base_url, render)
+            jobs = ReportJobs(args.report_dir, base_url, render, access_key=access_key)
         except ValueError as exc:
             ap.error(str(exc))
     server = build_server(load_config(args.config), report_jobs=jobs, report_snapshot=args.report_snapshot)

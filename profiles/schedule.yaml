@@ -1,0 +1,30 @@
+sources:
+  data-2026-10-v2:
+    config: gdelt.yaml
+    credit_name: GDELT Project
+    credit_url: https://www.gdeltproject.org/
+  riverwatch-csv:
+    config: ../examples/scheduler/riverwatch.yaml
+    credit_name: Synthetic Riverwatch sample
+    credit_url: https://example.org/
+
+profiles:
+  - name: demo
+    source: data-2026-10-v2
+    topics: [krakatau, banjir, gempa, harga beras, kesehatan, sampah, pendidikan, ott]
+    report_topic: krakatau
+    kinds: [news]
+    daily_at: "07:00"
+    weekly_at: "08:00"
+    alert_filter:
+      min_distinct_sources: 2
+      excluded_context:
+        ott: [tottenham]
+  - name: demo
+    source: riverwatch-csv
+    topics: [krakatau, jalur sepeda]
+    report_topic: krakatau
+    kinds: [social]
+    daily_at: "07:00"
+    weekly_at: "08:00"
+    alert_filter: {}

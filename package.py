@@ -14,14 +14,17 @@ def main():
     args = parser.parse_args()
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     out = args.out or ROOT.parent / f"{project['name']}-{project['version']}.zip"
-    files = {ROOT / name for name in ("LICENSE", "README.md", "pyproject.toml", "smoke.py", "package.py")}
+    names = ("LICENSE", "README.md", "CHANGELOG.md", "pyproject.toml", "smoke.py", "smoke_schedule.py",
+             "package.py")
+    files = {ROOT / name for name in names}
     for folder, suffixes in (
-        ("open_analyst", {".py"}), ("profiles", {".yaml"}), ("examples", {".csv", ".json"}),
+        ("open_analyst", {".py"}), ("profiles", {".yaml"}), ("examples", {".csv", ".json", ".yaml"}),
         ("vendor", {".py", ".md"}),
     ):
         files.update(path for path in (ROOT / folder).rglob("*")
                      if path.is_file() and (path.suffix in suffixes or path.name == "LICENSE"))
     assert ROOT / "vendor/social-listening-mcp/slmcp/orchestrator.py" in files
+    assert ROOT / "vendor/social-listening-mcp/scripts/render_frozen_report.py" in files
     assert ROOT / "vendor/llm-report-kit/src/llm_report_kit/cli.py" in files
     out.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(out, "w") as archive:
