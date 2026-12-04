@@ -55,7 +55,8 @@ def main(argv=None):
             fixture = read_json(args.fixture)
             action = fixture["action"]
             checked = fixture.get("checks_passed", False)
-            result = check_action(action, checks_passed=checked, approved=fixture.get("approved"))
+            result = check_action(action, checks_passed=checked, approved=fixture.get("approved"),
+                                  current=fixture.get("current"))
             if args.trace:
                 step = {"stage": "action", "event": "action_checked",
                         **action_event(action, result, checks_passed=checked)}

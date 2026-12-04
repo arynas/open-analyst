@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "open-analyst"
-version = "0.1.3"
-description = "An analyst workflow with checked reports and human approval."
+version = "0.2.0"
+description = "An analyst workflow with checked reports, scheduled alerts and human approval."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -18,10 +18,11 @@ dependencies = [
 
 [project.scripts]
 open-analyst = "open_analyst.cli:main"
+open-analyst-schedule = "open_analyst.schedule:main"
 
 [tool.setuptools]
-packages = ["open_analyst", "slmcp", "slmcp.adapters", "slmcp.bench", "llm_report_kit"]
-package-dir = {slmcp = "vendor/social-listening-mcp/slmcp", llm_report_kit = "vendor/llm-report-kit/src/llm_report_kit"}
+packages = ["open_analyst", "open_analyst.scheduler_scripts", "slmcp", "slmcp.adapters", "slmcp.bench", "llm_report_kit"]
+package-dir = {slmcp = "vendor/social-listening-mcp/slmcp", llm_report_kit = "vendor/llm-report-kit/src/llm_report_kit", "open_analyst.scheduler_scripts" = "vendor/social-listening-mcp/scripts"}
 
 [tool.ruff]
 line-length = 110

@@ -170,16 +170,23 @@ def analyst_sources(evidence):
     facts = evidence["facts"]
     if not evidence["data_available"]:
         return {"coverage": evidence["warnings"]}
-    return {
+    sources = {
         "coverage": evidence["warnings"], "volume": facts["total"], "trend": facts["daily_trend"],
         "peak": facts["peak"], "change": facts["change"],
-        "headlines": [{"source": story["source"], "text": story["text"]} for story in facts["top_stories"]],
     }
+    if evidence.get("source") == "social":
+        return {**sources, "sentiment": facts["sentiment"], "platforms": facts["platforms"]}
+    return {**sources, "headlines": [{"source": story["source"], "text": story["text"]}
+                                     for story in facts["top_stories"]]}
+
+
+def parse_model_json(text):
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+    return json.loads(text)
 
 
 def parse_findings(text, sources, *, field="findings", minimum=1, maximum=3):
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
-    body = json.loads(text)
+    body = parse_model_json(text)
     findings = body.get(field) if isinstance(body, dict) else None
     if not isinstance(findings, list) or not minimum <= len(findings) <= maximum:
         raise PilotError(f"The analyst must return {minimum} to {maximum} entries for {field}")
@@ -197,7 +204,7 @@ def parse_findings(text, sources, *, field="findings", minimum=1, maximum=3):
     return findings
 
 
-def make_brief(evidence, chat, model, *, feedback=None, change_note=None):
+def make_brief(evidence, chat, model, *, feedback=None, change_note=None, instructions=None):
     sources = analyst_sources(evidence)
     if not evidence["data_available"]:
         return {"status": "abstained", "model": None, "attempts": 0, "findings": [
@@ -206,6 +213,13 @@ def make_brief(evidence, chat, model, *, feedback=None, change_note=None):
     context = evidence.get("context")
     available = usable_sources(context) if context else {}
     prompt, payload = PILOT_SYSTEM, sources
+    if evidence.get("source") == "social":
+        prompt = prompt.replace("public news-headline report", "social media report").replace(
+            "Volume pemberitaan", "Volume postingan",
+        )
+        prompt = prompt.replace("one to three findings", "one or two findings")
+    if instructions:
+        prompt += "\n" + instructions
     if available:
         prompt += "\n" + CONTEXT_SYSTEM
         payload = {"snapshot_evidence": sources, "context_evidence": available,

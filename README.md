@@ -1,8 +1,8 @@
 # Open Analyst
 
-> Version 0.1.3 bundles Social Listening MCP `main` (`09b312e`) and llm-report-kit 0.1.2 (`2b65787`). See [vendor sources](vendor/SOURCES.md) and the [changelog](CHANGELOG.md).
+> Version 0.2.0 bundles Social Listening MCP `main` (`af65d3b`) and llm-report-kit 0.1.2 (`2b65787`). See [vendor sources](vendor/SOURCES.md) and the [changelog](CHANGELOG.md).
 
-Turn a dataset into an evidence-linked brief and a checked PowerPoint/PDF report. The workflow collects data through MCP, waits for outline approval, renders and reviews the report, then asks a human to approve that exact version. Decisions and artifact hashes are recorded. The template records simulated delivery in a local SQLite database.
+Turn a dataset into an evidence-linked brief and a checked PowerPoint/PDF report. The workflow collects data through MCP, waits for outline approval, renders and reviews the report, then asks a human to approve that exact version. The scheduler also runs daily checks, prepares weekly reports, and queues validated alerts for approval. Decisions, content hashes, and simulated delivery receipts are recorded locally.
 
 ## Install
 
@@ -97,10 +97,68 @@ cat runs/krakatau-v2/outline/outline.md
 
 For a revision on a different data MCP port, supply its `--mcp-url`. The same case ID opens the replacement, which needs fresh approval. A stale version cannot record a receipt. Add `--web-mcp-url` or `--kb-mcp-url` to `start` for optional contextual evidence. When present, the checked bundle includes a cited brief.
 
-## The action checker and clean smoke test
+## Replay scheduled alerts and weekly reports
 
-The checker evaluates an action's kind, target, and scope before execution. The only executor records a
-simulated receipt for one checked report and its current approved version and digest. The final review
+After installation and snapshot download, run the combined GDELT JSONL and synthetic social CSV schedule. Replay uses fixed model replies and requires no model endpoint or API key. The replay range contains closed WIB dates. Daily checks use the previous closed day and weekly reports use the previous Monday through Sunday.
+
+```sh
+umask 077
+.venv/bin/open-analyst-schedule --config profiles/schedule.yaml --output runs/scheduled \
+  replay --start 2026-09-08 --end 2026-10-14 --responses examples/scheduler/responses.json
+```
+
+Expect 370 daily checks, 21 alerts ready for approval, and 10 checked weekly reports awaiting approval. Rerunning against the same output skips the 380 completed jobs. Alert traces show the relevance, materiality and economy decisions. Validation traces contain the checked draft or a reason it was held.
+
+Copy [the schedule](profiles/schedule.yaml) to change the watchlist, source or policy. `sources.<id>.config` points to an adapter configuration. The bundled GDELT profile uses `jsonl` and [the scheduled Riverwatch fixture](examples/scheduler/riverwatch.yaml) uses `csv`. Set `topics`, `report_topic`, `kinds`, `daily_at` and `weekly_at` per profile. The two times are in `Asia/Jakarta`. `alert_filter: {}` enables defaults. Set keys such as `min_distinct_sources`, `max_per_day`, `max_per_topic_week` and `excluded_context` to adjust the thresholds and context rules. Configuration paths are relative to their YAML files. Start a fresh output directory after changing replay inputs or policy. Use `tick` in place of `replay` to process jobs due now, and set the model endpoint, name and credential variable in each source config for live model calls.
+
+Start the loopback alert review server. Run the commands below in the same shell so the client and service share the review key.
+
+```sh
+export SLMCP_ALERT_REVIEW_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(40))')"
+.venv/bin/python -m slmcp.alert_review --db runs/scheduled/alerts.sqlite3 serve --port 8783 &
+```
+
+Read the drafts and their exact version and digest before approving one.
+
+```sh
+.venv/bin/python - <<'PY'
+import os
+from slmcp.alert_review import alert_request
+
+for draft in alert_request("http://127.0.0.1:8783", os.environ["SLMCP_ALERT_REVIEW_KEY"]):
+    print(draft["id"], draft["version"], draft["digest"], draft["state"], "\n", draft["text"], "\n")
+PY
+```
+
+Set `ALERT_ID`, `ALERT_VERSION` and `ALERT_DIGEST` to the displayed values you reviewed. Submit your decision in the same shell. The service returns the SQLite receipt once validation, version, digest, and the action checker pass.
+
+```sh
+.venv/bin/python - "$ALERT_ID" "$ALERT_VERSION" "$ALERT_DIGEST" <<'PY'
+import os
+import sys
+from slmcp.alert_review import alert_request
+
+alert, version, digest = sys.argv[1:]
+review = alert_request("http://127.0.0.1:8783", os.environ["SLMCP_ALERT_REVIEW_KEY"], alert,
+                       decision={"operation": "approve", "version": int(version), "digest": digest})
+print(review["receipt"])
+PY
+```
+
+The decision values `reject` and `changes` close or return the draft. Supply a `note` for `changes`. Stage a revised sentence from `alert-validation/<id>.json` using `slmcp.alert_review stage` with the same database and an alternate `--choice`. The new version requires separate approval. Repeating an approval returns the original receipt. Weekly reports are already in `runs/scheduled/final-reviews.sqlite3` and use the [final review service](#final-approval).
+
+Both services default to `--delivery outbox`. `email`, `slack` and `whatsapp` are disabled adapter selections. Services exit if one of those selections is requested, including when credentials are present. Local outbox rows contain the approved text or report manifest, its SHA-256, the destination label, and the receipt time. Keep the review key and state directory private.
+
+Run the scheduled smoke test from the template directory to reproduce the replay, both approvals, rejected and stale alert checks, and retries without duplicate outbox rows.
+
+```sh
+.venv/bin/python smoke_schedule.py --out runs/schedule-smoke
+```
+
+## The action checker and on-demand smoke test
+
+The checker evaluates an action's kind, target, and scope before execution. The only delivery executor records a
+simulated receipt for a checked alert or report and its current approved version and digest. The final review
 service records the decision before that receipt. Read the action decisions for a case with:
 
 ```sh
@@ -112,7 +170,7 @@ is escalated for separate review. That decision holds execution even when a repo
 An outstanding report check or human approval also holds execution. The action trace contains the
 decision, its reason, outstanding approval requirements, and scope counts.
 
-The fixture CLI evaluates policy and can save a trace. Each file is synthetic. Its approval fields
+The fixture CLI evaluates policy and can save a trace. Each file is synthetic. Its current version and approval fields
 are for the fixture evaluation. Actual final review derives approval state from the selected report
 version and the human review form.
 

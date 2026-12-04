@@ -35,7 +35,7 @@ def run(command, *args):
 
 
 @contextmanager
-def server(log, command, *args, browser=False):
+def server(log, command, *args, browser=False, env=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -44,7 +44,7 @@ def server(log, command, *args, browser=False):
     if browser:
         argv.extend(("--browser-url", origin))
     with log.open("w", encoding="utf-8") as stream:
-        child = subprocess.Popen(argv, stdout=stream, stderr=stream)
+        child = subprocess.Popen(argv, stdout=stream, stderr=stream, env=env)
         try:
             for _ in range(150):
                 if child.poll() is not None:
@@ -159,7 +159,8 @@ def run_case(args, case, mcp_origin, final_cli, review_origin, db):
 def check_action_fixtures(output):
     output.mkdir()
     results = {}
-    for path in sorted(Path("examples/actions").glob("*.json")):
+    fixtures = Path(__file__).resolve().parent / "examples/actions"
+    for path in sorted(fixtures.glob("*.json")):
         fixture = json.loads(path.read_text())
         expected = fixture["expected"]
         trace = output / path.name
@@ -177,8 +178,8 @@ def check_action_fixtures(output):
             return calls[0]
 
         result, receipt = execute_checked_action(fixture["action"], checks_passed=fixture["checks_passed"],
-                                                 approved=fixture["approved"], record=observed.append,
-                                                 simulate=simulate)
+                                                 approved=fixture["approved"], current=fixture.get("current"),
+                                                 record=observed.append, simulate=simulate)
         assert result == decision
         step, = json.loads(trace.read_text())["steps"]
         assert step == {"stage": "action", "event": "action_checked", **observed[0]}
